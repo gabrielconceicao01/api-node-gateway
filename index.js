@@ -1,23 +1,36 @@
 const express = require('express');
-const { Storage } = require('@google-cloud/storage');
-const multer = require('multer');
+const admin = require('firebase-admin');
 
 const app = express();
-const upload = multer({ storage: multer.memoryStorage() });
-const storage = new Storage();
-const bucketName = process.env.BUCKET_NAME;
+app.use(express.json());
 
-app.get('/', (req, res) => res.send('API Node.js rodando no Cloud Run!'));
+// Lê a chave JSON da variável de ambiente de forma segura
+const serviceAccount = JSON.parse(process.env.FIREBASE_CREDENTIALS);
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount)
+});
 
-app.post('/upload', upload.single('arquivo'), async (req, res) => {
+const db = admin.firestore();
+
+app.get('/', (req, res) => {
+  res.json({ status: 'API Node.js conectada ao Google Cloud Firestore!' });
+});
+
+// Rota para criar um pedido/registro no Firestore
+app.post('/tarefas', async (req, res) => {
   try {
-    const blob = storage.bucket(bucketName).file(req.file.originalname);
-    await blob.save(req.file.buffer);
-    res.status(200).json({ mensagem: 'Arquivo salvo no Cloud Storage!', nome: req.file.originalname });
+    const { titulo, descricao } = req.body;
+    const docRef = await db.collection('tarefas').add({
+      titulo: titulo || 'Sem título',
+      descricao: descricao || '',
+      status: 'pendente',
+      criadoEm: new Date().toISOString()
+    });
+    res.status(201).json({ id: docRef.id, mensagem: 'Salvo no Firestore com sucesso!' });
   } catch (err) {
     res.status(500).json({ erro: err.message });
   }
 });
 
 const PORT = process.env.PORT || 8080;
-app.listen(PORT, () => console.log(`Servidor rodando na porta ${PORT}`));
+app.listen(PORT, () => console.log(`Servidor Node rodando na porta ${PORT}`));
