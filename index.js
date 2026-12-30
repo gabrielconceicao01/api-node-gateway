@@ -22,7 +22,7 @@ app.get('/criar-teste', async (req, res) => {
     const docRef = await db.collection('tarefas').add({
       titulo: 'Criado pela API Node.js',
       descricao: 'Teste direto pelo navegador',
-      status: 'concluido',
+      status: 'pendente',
       criadoEm: new Date().toISOString()
     });
     res.status(201).json({ id: docRef.id, mensagem: 'Salvo no Firestore com sucesso!' });
