@@ -1,67 +1,71 @@
-# 🚀 API Gateway & Ingestão de Dados (Node.js + Google Cloud Firestore)
+# 🚀 API Gateway & Ingestão Segura de Dados (Node.js + Google Cloud Firestore)
 
-## 💡 O que este projeto faz na prática (Visão do Trabalho)
-Este projeto simula o fluxo real de um **sistema corporativo de gestão de tarefas e pedidos em nuvem** dividido em microsserviços.
+## 💡 Visão Geral do Trabalho
+Este projeto representa a **camada de entrada (API Gateway)** de um sistema distribuído em nuvem construído para registrar tarefas e pedidos com rapidez, segurança e custo zero. 
 
-Na prática, quando um cliente ou sistema externo precisa registrar uma nova solicitação (como uma tarefa, pedido ou chamado), ele envia os dados para esta **API em Node.js**. O trabalho deste serviço é receber essas requisições com rapidez, validar os dados e gravá-los de forma estruturada e segura em um banco de dados na nuvem (**Google Cloud Firestore**). Em seguida, outro serviço independente (escrito em **Python**) consome esses mesmos dados gravados para gerar relatórios gerenciais em tempo real.
+Enquanto esta API em **Node.js** recebe, valida e grava os dados no **Google Cloud Firestore**, um segundo microsserviço independente em **Python** (`api-python-processamento`) consome esses registros para processá-los de forma atômica e gerar relatórios gerenciais.
 
 ---
 
-## 🏗️ Arquitetura da Solução
-
-O sistema foi desenhado de forma desacoplada para separar responsabilidades entre escrita (Node.js) e leitura/processamento analítico (Python), compartilhando a mesma base NoSQL na nuvem do Google:
+## 🏗️ Arquitetura Atual em Produção
 
 ```text
 [ Cliente / Sistema Externo ]
          │
-         ▼  (Envia nova tarefa: POST /tarefas ou GET /criar-teste)
+         ▼  (Requisição com x-api-key + Rate Limit + Helmet)
 [ API Gateway - Node.js / Express ]  ──► Hospedado no Render (CI/CD via GitHub)
          │
-         ▼  (Grava no banco via Service Account / Variável de Ambiente)
+         ▼  (Grava registro 'pendente' via Service Account IAM)
 [ Google Cloud Firestore (NoSQL) ]
          ▲
-         │  (Lê os registros e gera relatórios)
-[ Microsserviço de Relatórios - Python ]
+         │  (Processamento atômico e relatórios)
+[ Microsserviço Analítico - Python ]
 ```
 
 ---
 
-## 🛠️ Tecnologias e Ferramentas Utilizadas
+## 📈 Evolução do Projeto: As 3 Etapas (Do Problema ao Resultado)
 
-* **Runtime & Framework:** Node.js + Express.js
-* **Banco de Dados em Nuvem:** Google Cloud Firestore (Modo Nativo via Firebase Admin SDK)
-* **Hospedagem & PaaS:** Render (Buildpacks nativos sem sobrecarga de contêineres locais)
-* **CI/CD & Versionamento:** GitHub (Deploy contínuo automático a cada `git push` na branch `main`)
-* **Segurança:** IAM / Service Accounts do Google Cloud e injeção de segredos via Variáveis de Ambiente (`FIREBASE_CREDENTIALS`)
+A arquitetura deste serviço foi amadurecida em **3 etapas práticas**, resolvendo gargalos reais de infraestrutura, arquitetura e segurança:
+
+### Etapa 1: Infraestrutura Cloud e FinOps (Otimização de Custos)
+* **O Problema / Defeito:** O plano inicial previa hospedar a aplicação no Google Cloud Run com Cloud Storage, mas a ativação do faturamento para computação exigia validação incompatible com cartões pré-pagos/débito, o que travaria a implantação. Além disso, havia o risco de vazar a chave privada `.json` do Google Cloud ao subir o código em um repositório público no GitHub.
+* **A Solução:** Mantive o banco de dados oficial no **Google Cloud Firestore** (dentro da cota gratuita permanente *Spark*) e desacoplei a camada de computação para o **Render** com deploy contínuo conectado ao GitHub. Para proteger as credenciais, removi o arquivo `.json` do repositório e configurei a autenticação para fazer o *parse* dinâmico direto de uma variável de ambiente (`process.env.FIREBASE_CREDENTIALS`).
+* **O Resultado:** API rodando em produção com pipeline de CI/CD automatizado e **custo zero**, sem nenhuma chave exposta no histórico do Git.
+
+### Etapa 2: Padronização de Ciclo de Vida para Processamento Assíncrono
+* **O Problema / Defeito:** Na primeira versão, os registros de teste eram salvos diretamente com status finalizado (`concluido`), impedindo que o microsserviço parceiro em Python identificasse filas de trabalho reais aguardando processamento.
+* **A Solução:** Padronizei a ingestão de dados tanto na rota REST (`POST /tarefas`) quanto na rota de validação (`GET /criar-teste`) para que todo novo registro nasça com `status: "pendente"` e timestamp ISO, sinalizando claramente ao ecossistema que o item está pronto para ser consumido.
+* **O Resultado:** Integração ponta a ponta validada, onde cada requisição gravada pelo Node.js dispara imediatamente a disponibilidade do dado para o pipeline de processamento em Python.
+
+### Etapa 3: Blindagem de Segurança e Proteção contra Abuso
+* **O Problema / Defeito:** Com as URLs públicas no ar, qualquer usuário ou robô que descobrisse os endpoints poderia disparar milhares de requisições seguidas, gravando dados não autorizados e esgotando a cota diária gratuita de leitura/escrita do Firestore.
+* **A Solução:** Implementei três camadas de defesa na aplicação:
+  1. **Autenticação por API Key:** Middleware (`autenticarApiKey`) que exige o envio da chave secreta via cabeçalho `x-api-key` (ou parâmetro `key`), bloqueando invasões com HTTP `401 Unauthorized`.
+  2. **Rate Limiting:** Uso do `express-rate-limit` (com `trust proxy` ativado) limitando cada IP a **15 requisições por minuto**.
+  3. **Hardening HTTP:** Adição do `helmet` para proteger cabeçalhos contra ataques web comuns (XSS, clickjacking) e trava de payload máximo (`10kb`).
+* **O Resultado:** API protegida contra acessos anônimos, spam e ataques automatizados, garantindo estabilidade e previsibilidade de consumo no banco na nuvem.
 
 ---
 
-## 📋 Etapas de Construção e Implantação
+## 🛠️ Stack e Ferramentas Utilizadas
 
-1. **Provisionamento da Infraestrutura Cloud:** Criação do projeto no Google Cloud Platform (GCP), vinculação ao ecossistema Firebase no plano gratuito (*Spark*) e ativação do banco de dados **Cloud Firestore** na região `us-central1`.
-2. **Gestão de Identidade e Acesso (IAM):** Geração de uma chave privada de *Service Account* com escopo restrito para permitir que a aplicação externa autentique no Firestore sem expor credenciais no código-fonte.
-3. **Desenvolvimento da API REST:** Implementação das rotas de monitoramento (`/`), criação via payload JSON (`POST /tarefas`) e endpoint de validação rápida (`GET /criar-teste`).
-4. **Pipeline de Entrega Contínua (CI/CD):** Conexão direta do repositório GitHub ao Render, configurando o build automático e a injeção segura do JSON da *Service Account* nas variáveis de ambiente do servidor.
-
----
-
-## 🧩 Desafios Técnicos e Problemas Resolvidos
-
-* **Otimização de Custos e FinOps (Zero Cost Architecture):** Inicialmente projetado para o Google Cloud Run + Cloud Storage, o provisionamento exigia validação financeira incompatível com cartões pré-pagos/débito no Brasil. A arquitetura foi adaptada para manter o banco de dados oficial no **Google Cloud Firestore** (dentro da cota gratuita permanente) e desacoplar a camada de computação para o **Render**, garantindo custo zero sem perda de escalabilidade.
-* **Segurança de Credenciais em Repositório Público:** Para evitar o vazamento da chave privada `.json` do Google Cloud no GitHub, a autenticação do `firebase-admin` foi configurada para realizar o *parse* dinâmico de uma string JSON armazenada exclusivamente nas variáveis de ambiente do ambiente de produção (`process.env.FIREBASE_CREDENTIALS`).
-* **Padronização de Portas em Ambientes Cloud:** Configuração dinâmica da porta de escuta (`process.env.PORT || 8080`) para garantir compatibilidade com o roteamento reverso do provedor de nuvem.
+* **Linguagem & Framework:** Node.js + Express.js
+* **Segurança & Controle de Tráfego:** Helmet, Express Rate Limit, API Key Authentication
+* **Banco de Dados em Nuvem:** Google Cloud Firestore (via Firebase Admin SDK)
+* **Hospedagem & CI/CD:** Render + GitHub (deploy automático a cada `git push` na branch `main`)
 
 ---
 
 ## 🔌 Endpoints Disponíveis
 
-| Método | Rota | Descrição |
-| :--- | :--- | :--- |
-| `GET` | `/` | Verifica o status da API e confirma a conexão com o Firestore. |
-| `GET` | `/criar-teste` | Insere um registro de teste diretamente no Firestore via navegador. |
-| `POST` | `/tarefas` | Cria um novo documento na coleção `tarefas` recebendo `{ "titulo": "...", "descricao": "..." }`. |
+| Método | Rota | Autenticação | Descrição |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/` | Pública | Health check confirmando que a API blindada está online. |
+| `GET` | `/criar-teste` | Exige `API Key` | Cria um registro de teste com status `pendente` no Firestore. |
+| `POST` | `/tarefas` | Exige `API Key` | Grava um novo documento `{ "titulo", "descricao" }` na coleção `tarefas`. |
 
 ---
 
-## 🔗 Repositório Complementar (Leitura & Relatórios)
-* **Microsserviço Python:** Acesse o repositório `api-python-processamento` para visualizar o serviço responsável pela consulta e consolidação dos dados gravados por esta API.
+## 🔗 Repositório Complementar (Etapa Seguinte do Fluxo)
+* **Microsserviço Python:** Acesse `api-python-processamento` para ver a segunda metade da arquitetura, responsável pelo processamento atômico e geração de relatórios.
