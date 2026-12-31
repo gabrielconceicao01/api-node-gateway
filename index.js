@@ -1,51 +1,76 @@
 const express = require('express');
 const admin = require('firebase-admin');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 
 const app = express();
-app.use(express.json());
+app.set('trust proxy', 1); // Necessário para identificar o IP real atrás do proxy do Render
+app.use(helmet()); // Protege cabeçalhos HTTP contra vulnerabilidades web
+app.use(express.json({ limit: '10kb' })); // Evita ataques de payload gigante
 
-// Lê a chave JSON da variável de ambiente de forma segura
+// Rate Limiting: máximo de 15 requisições por minuto por IP
+const limiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 15,
+  message: { erro: 'Muitas requisicoes deste IP. Tente novamente em 1 minuto.' }
+});
+app.use(limiter);
+
+// Inicializa Firebase Admin via variável de ambiente
 const serviceAccount = JSON.parse(process.env.FIREBASE_CREDENTIALS);
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount)
 });
-
 const db = admin.firestore();
 
+// Middleware de Autenticação por API Key
+const autenticarApiKey = (req, res, next) => {
+  const chaveRecebida = req.headers['x-api-key'] || req.query.key;
+  const chaveCorreta = process.env.API_SECRET_KEY;
+
+  if (!chaveCorreta || chaveRecebida !== chaveCorreta) {
+    return res.status(401).json({ erro: 'Acesso negado: API Key invalida ou ausente.' });
+  }
+  next();
+};
+
+// Rota pública apenas para monitoramento
 app.get('/', (req, res) => {
-  res.json({ status: 'API Node.js conectada ao Google Cloud Firestore!' });
+  res.json({ status: 'API Node.js protegida (Helmet + RateLimit + API Key) online!' });
 });
 
-// Rota rápida para testar gravação direto pela barra de endereços do navegador
-app.get('/criar-teste', async (req, res) => {
+// Rotas protegidas (exigem a chave secreta)
+app.get('/criar-teste', autenticarApiKey, async (req, res) => {
   try {
     const docRef = await db.collection('tarefas').add({
-      titulo: 'Criado pela API Node.js',
-      descricao: 'Teste direto pelo navegador',
+      titulo: 'Criado com Seguranca (API Key)',
+      descricao: 'Registro autenticado no Firestore',
       status: 'pendente',
       criadoEm: new Date().toISOString()
     });
-    res.status(201).json({ id: docRef.id, mensagem: 'Salvo no Firestore com sucesso!' });
+    res.status(201).json({ id: docRef.id, mensagem: 'Salvo com seguranca no Firestore!' });
   } catch (err) {
     res.status(500).json({ erro: err.message });
   }
 });
 
-// Rota padrão REST (POST) para criar um pedido/registro no Firestore
-app.post('/tarefas', async (req, res) => {
+app.post('/tarefas', autenticarApiKey, async (req, res) => {
   try {
     const { titulo, descricao } = req.body;
+    if (!titulo || typeof titulo !== 'string') {
+      return res.status(400).json({ erro: 'O campo titulo e obrigatorio.' });
+    }
     const docRef = await db.collection('tarefas').add({
-      titulo: titulo || 'Sem título',
-      descricao: descricao || '',
+      titulo: titulo.trim(),
+      descricao: typeof descricao === 'string' ? descricao.trim() : '',
       status: 'pendente',
       criadoEm: new Date().toISOString()
     });
-    res.status(201).json({ id: docRef.id, mensagem: 'Salvo no Firestore com sucesso!' });
+    res.status(201).json({ id: docRef.id, mensagem: 'Salvo com seguranca no Firestore!' });
   } catch (err) {
     res.status(500).json({ erro: err.message });
   }
 });
 
 const PORT = process.env.PORT || 8080;
-app.listen(PORT, () => console.log(`Servidor Node rodando na porta ${PORT}`));
+app.listen(PORT, () => console.log(`Servidor Node seguro rodando na porta ${PORT}`));
